@@ -8,7 +8,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, SIGNAL_UPDATED
 
@@ -40,8 +39,6 @@ class _RedundantSensor(RestoreSensor):
         """Restore the last value, then follow the announcements."""
         if (last := await self.async_get_last_sensor_data()) is not None:
             self._attr_native_value = last.native_value
-        else:
-            self._attr_native_value = None
 
         @callback
         def _announced(source: str | None, reported: datetime | None) -> None:
@@ -62,7 +59,7 @@ class LastUpdateSensor(_RedundantSensor):
 
     def _apply(self, source: str | None, reported: datetime | None) -> None:
         if reported is not None:
-            self._attr_native_value = dt_util.as_utc(reported)
+            self._attr_native_value = reported
 
 
 class UpdatedBySensor(_RedundantSensor):

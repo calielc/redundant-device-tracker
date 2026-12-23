@@ -1,9 +1,14 @@
 """The redundant tracker end to end, through the config flow."""
 
 import pytest
-from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from freezegun.api import FrozenDateTimeFactory
+from homeassistant.core import HomeAssistant, State
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.redundant_device_tracker.const import CONF_ITEMS, DOMAIN
 from custom_components.redundant_device_tracker.device_tracker import RedundantTracker
@@ -41,7 +46,7 @@ async def test_last_report_among_eligible_wins(hass: HomeAssistant) -> None:
     assert hass.states.get(ENTITY).attributes["active_source"] == TAG
     assert hass.states.get(ENTITY).attributes["latitude"] == 51.4657
 
-    # Eligible now, but it reported before the tag did? It reports again, and it is the latest.
+    # Eligible now, and it reports again: it is the latest.
     hass.states.async_set(BT, "on")
     await hass.async_block_till_done()
     hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
@@ -55,6 +60,42 @@ async def test_last_report_among_eligible_wins(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY).attributes["active_source"] == TAG
     assert hass.states.get(ENTITY).attributes["latitude"] == 51.4660
+
+
+async def test_condition_alone_switches_the_source(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
+    await hass.async_block_till_done()
+    for bluetooth, source in (("on", PHONE), ("off", TAG)):
+        hass.states.async_set(BT, bluetooth)
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY).attributes["active_source"] == source
+
+
+async def test_sensors_keep_their_values_while_no_tracker_has_data(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    by, at = "sensor.my_car_updated_by", "sensor.my_car_last_update"
+    last_update = hass.states.get(at).state
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "unavailable"
+    hass.states.async_set(TAG, "unavailable")
+    hass.states.async_set(PHONE, "unavailable")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] is None
+    assert hass.states.get(by).state == TAG
+    assert hass.states.get(at).state == last_update
+
+
+async def test_changed_items_are_followed(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "pick_item"})
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"item": "2"})
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"tracker": PHONE, "remove": True})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["sources"] == [TAG]
 
 
 async def test_identical_rewrites_are_not_reports(hass: HomeAssistant) -> None:
@@ -110,16 +151,87 @@ def test_no_deprecated_location_name() -> None:
     assert "location_name" not in RedundantTracker.__dict__
 
 
-async def test_sensors_say_who_updated_and_when(hass: HomeAssistant) -> None:
+async def test_coming_back_with_the_same_position_is_not_a_report(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    hass.states.async_set(BT, "on")
+    hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
+    await hass.async_block_till_done()
+    for state in ("unavailable", "unknown"):
+        hass.states.async_set(TAG, state)
+        await hass.async_block_till_done()
+        hass.states.async_set(TAG, "home", _gps(51.4657, 5.4855))
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY).attributes["active_source"] == PHONE
+
+
+async def test_reload_keeps_who_reported_last(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    hass.states.async_set(BT, "on")
+    hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
+    # A later write with only a new battery level is not a report, also not when the entry reloads.
+    hass.states.async_set(TAG, "home", {**_gps(51.4657, 5.4855), "battery": 50})
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] == PHONE
+
+
+async def test_restart_keeps_who_reported_last(hass: HomeAssistant) -> None:
+    tag, phone = _gps(51.4657, 5.4855), _gps(51.5100, 5.5100)
+    stored = {
+        "fixes": {TAG: ["home", 51.4657, 5.4855, 5], PHONE: ["not_home", 51.5100, 5.5100, 5]},
+        "seen": {TAG: 100.0, PHONE: 200.0},
+    }
+    mock_restore_cache_with_extra_data(hass, [(State(ENTITY, "not_home"), stored)])
+    items = [{"tracker": TAG}, {"tracker": PHONE}]
+    entry = MockConfigEntry(domain=DOMAIN, title="My car", version=1, data={}, options={CONF_ITEMS: items})
+    entry.add_to_hass(hass)
+    hass.states.async_set(PHONE, "not_home", phone)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # The integration of the tag loads later than this one.
+    hass.states.async_set(TAG, "home", tag)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] == PHONE
+
+    # A real move of the tag is a report.
+    hass.states.async_set(TAG, "home", _gps(51.4660, 5.4860))
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] == TAG
+
+
+async def test_zone_change_without_coordinates_is_a_report(hass: HomeAssistant) -> None:
+    zone = {"latitude": 51.0, "longitude": 5.0, "radius": 100, "passive": False, "friendly_name": "Work"}
+    hass.states.async_set("zone.a", "0", zone)
+    hass.states.async_set("zone.b", "0", zone)
+    await _setup(hass)
+    for zone_id in ("zone.a", "zone.b"):
+        hass.states.async_set(TAG, "Work", {"source_type": "router", "in_zones": [zone_id]})
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY).attributes["in_zones"] == [zone_id]
+
+
+async def test_sensors_say_who_updated_and_when(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    freezer.move_to("2026-01-01T10:00:00+00:00")
     await _setup(hass)
     by, at = "sensor.my_car_updated_by", "sensor.my_car_last_update"
     assert hass.states.get(by).state == TAG
-    first = hass.states.get(at).state
+    assert hass.states.get(at).state == "2026-01-01T10:00:00+00:00"
+    freezer.move_to("2026-01-01T10:05:00+00:00")
     hass.states.async_set(BT, "on")
     hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
     await hass.async_block_till_done()
     assert hass.states.get(by).state == PHONE
-    assert hass.states.get(at).state >= first
+    assert hass.states.get(at).state == "2026-01-01T10:05:00+00:00"
+
+
+async def test_own_tracker_cannot_be_an_item(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "add_item"})
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(flow["flow_id"], {"tracker": ENTITY})
 
 
 async def test_config_flow_options_and_delete(hass: HomeAssistant) -> None:

@@ -6,6 +6,7 @@ import probatio
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -40,11 +41,13 @@ def _item_label(number: int, item: dict[str, str]) -> str:
     return label
 
 
-def _item_schema(defaults: dict[str, Any] | None = None, *, with_remove: bool = False) -> probatio.Schema:
+def _item_schema(
+    defaults: dict[str, Any] | None = None, *, exclude: list[str], with_remove: bool = False
+) -> probatio.Schema:
     values = defaults or {}
     fields: dict[Any, Any] = {
         probatio.Required(CONF_TRACKER, default=values.get(CONF_TRACKER, probatio.UNDEFINED)): EntitySelector(
-            EntitySelectorConfig(domain=TRACKER_DOMAINS)
+            EntitySelectorConfig(domain=TRACKER_DOMAINS, exclude_entities=exclude)
         ),
         probatio.Optional(CONF_ENTITY, description={"suggested_value": values.get(CONF_ENTITY)}): EntitySelector(
             EntitySelectorConfig()
@@ -86,6 +89,11 @@ class RedundantDeviceTrackerOptionsFlow(OptionsFlowWithReload):
     def _items(self) -> list[dict[str, str]]:
         return list(self.config_entry.options.get(CONF_ITEMS, []))
 
+    def _own_entities(self) -> list[str]:
+        """The entities of this entry. Its tracker must not follow itself."""
+        registry = er.async_get(self.hass)
+        return [e.entity_id for e in er.async_entries_for_config_entry(registry, self.config_entry.entry_id)]
+
     def _save(self, items: list[dict[str, str]]) -> ConfigFlowResult:
         return self.async_create_entry(data={CONF_ITEMS: items})
 
@@ -107,7 +115,9 @@ class RedundantDeviceTrackerOptionsFlow(OptionsFlowWithReload):
             errors = _check_item(user_input)
             if not errors:
                 return self._save([*self._items(), _clean(user_input)])
-        return self.async_show_form(step_id="add_item", data_schema=_item_schema(user_input), errors=errors)
+        return self.async_show_form(
+            step_id="add_item", data_schema=_item_schema(user_input, exclude=self._own_entities()), errors=errors
+        )
 
     async def async_step_pick_item(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Pick the item to change or remove."""
@@ -140,7 +150,7 @@ class RedundantDeviceTrackerOptionsFlow(OptionsFlowWithReload):
                 return self._save(items)
         return self.async_show_form(
             step_id="edit_item",
-            data_schema=_item_schema(user_input or items[self._index], with_remove=True),
+            data_schema=_item_schema(user_input or items[self._index], exclude=self._own_entities(), with_remove=True),
             errors=errors,
         )
 

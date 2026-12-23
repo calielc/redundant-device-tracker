@@ -27,7 +27,7 @@ You give it a list of items. Each item is a device tracker with an optional cond
 
 1. An item is eligible when it has no condition, or when its condition is true. Its tracker must also have a state other than `unknown` or `unavailable`.
 2. Among the eligible items, the tracker that reported last is followed. If two reported at the same time, the item that is higher in the list is followed.
-3. A report is a new state, position or accuracy. A tracker that writes the same position again does not count as a new report.
+3. A report is a new state, position or accuracy. A tracker that writes the same position again does not count as a new report. This is also true when it was unavailable in between, or when Home Assistant restarts.
 
 If the followed tracker has no coordinates, for example a router tracker, its zone is used. A place name that is not one of your zones becomes `not_home`.
 

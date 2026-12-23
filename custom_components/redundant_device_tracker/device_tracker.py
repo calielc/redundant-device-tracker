@@ -1,6 +1,7 @@
 """The redundant device tracker."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
@@ -13,6 +14,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTR_ACTIVE_SOURCE, ATTR_REASON, ATTR_SOURCES, CONF_ITEMS, DOMAIN, SIGNAL_RESYNC, SIGNAL_UPDATED
@@ -26,15 +28,29 @@ async def async_setup_entry(
     async_add_entities([RedundantTracker(entry)])
 
 
-def _fix(state: State | None) -> tuple[Any, ...] | None:
-    """What counts as a report of a tracker: its state or its position."""
-    if state is None:
+def _fix(state: State | None) -> list[Any] | None:
+    """What a tracker reports: its state and position, or its zones without one. None when it has no data."""
+    if state is None or state.state in UNUSABLE_STATES:
         return None
     attributes = state.attributes
-    return (state.state, attributes.get("latitude"), attributes.get("longitude"), attributes.get("gps_accuracy"))
+    if attributes.get("latitude") is None:
+        return [state.state, sorted(attributes.get("in_zones") or [])]
+    return [state.state, attributes["latitude"], attributes.get("longitude"), attributes.get("gps_accuracy")]
 
 
-class RedundantTracker(TrackerEntity):
+@dataclass(frozen=True, slots=True)
+class _StoredReports(ExtraStoredData):
+    """The last report of each tracker, kept across restarts and reloads."""
+
+    fixes: dict[str, list[Any]]
+    seen: dict[str, float]
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the data to store."""
+        return {"fixes": self.fixes, "seen": self.seen}
+
+
+class RedundantTracker(TrackerEntity, RestoreEntity):
     """A device tracker that follows the tracker of its group that reported last, among the eligible ones."""
 
     _attr_has_entity_name = True
@@ -45,6 +61,7 @@ class RedundantTracker(TrackerEntity):
         """Read the items from the entry."""
         self._items: list[Item] = [item_from_mapping(item) for item in entry.options.get(CONF_ITEMS, [])]
         self._trackers = {item.tracker for item in self._items}
+        self._fixes: dict[str, list[Any]] = {}
         self._seen: dict[str, float] = {}
         self._resolution = Resolution(None, "not started")
         self._entry_id = entry.entry_id
@@ -81,8 +98,37 @@ class RedundantTracker(TrackerEntity):
         reported = dt_util.utc_from_timestamp(self._seen[source]) if source in self._seen else None
         async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self._entry_id), source, reported)
 
+    @callback
+    def _note_report(self, state: State | None, when: float) -> bool:
+        """Remember what a tracker reports. False when it has no data, or repeats its last report.
+
+        A tracker that was unavailable and comes back with the same position repeats itself.
+        """
+        fix = _fix(state)
+        if state is None or fix is None or self._fixes.get(state.entity_id) == fix:
+            return False
+        self._fixes[state.entity_id] = fix
+        self._seen[state.entity_id] = when
+        return True
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        """Keep the last reports, so that a restart does not make an old position look new."""
+        return _StoredReports(dict(self._fixes), dict(self._seen))
+
+    async def _restore_reports(self) -> None:
+        """Load the last reports of the trackers that are still in the group."""
+        if (stored := await self.async_get_last_extra_data()) is None:
+            return
+        data = stored.as_dict()
+        fixes, seen = data.get("fixes", {}), data.get("seen", {})
+        for tracker in self._trackers & fixes.keys() & seen.keys():
+            self._fixes[tracker] = fixes[tracker]
+            self._seen[tracker] = seen[tracker]
+
     async def async_added_to_hass(self) -> None:
         """Follow the group."""
+        await super().async_added_to_hass()
 
         @callback
         def _changed(event: Event[EventStateChangedData]) -> None:
@@ -92,9 +138,9 @@ class RedundantTracker(TrackerEntity):
             Device trackers write every update, so writing on those would fake a new position.
             """
             entity_id = event.data["entity_id"]
-            reported = entity_id in self._trackers and _fix(event.data["old_state"]) != _fix(event.data["new_state"])
-            if reported:
-                self._seen[entity_id] = event.time_fired.timestamp()
+            reported = entity_id in self._trackers and self._note_report(
+                event.data["new_state"], event.time_fired.timestamp()
+            )
             resolution = self._resolve()
             choice_changed = resolution != self._resolution
             self._resolution = resolution
@@ -102,10 +148,10 @@ class RedundantTracker(TrackerEntity):
                 self.async_write_ha_state()
                 self._announce()
 
+        await self._restore_reports()
         for tracker in self._trackers:
-            state = self.hass.states.get(tracker)
-            if state is not None and state.state not in UNUSABLE_STATES:
-                self._seen[tracker] = state.last_updated.timestamp()
+            if (state := self.hass.states.get(tracker)) is not None:
+                self._note_report(state, state.last_updated.timestamp())
         self._resolution = self._resolve()
         self.async_on_remove(async_track_state_change_event(self.hass, self._watched, _changed))
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_RESYNC.format(self._entry_id), self._announce))

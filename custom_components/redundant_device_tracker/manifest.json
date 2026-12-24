@@ -1,0 +1,12 @@
+{
+  "domain": "redundant_device_tracker",
+  "name": "Redundant Device Tracker",
+  "codeowners": ["@calielc"],
+  "config_flow": true,
+  "documentation": "https://github.com/calielc/redundant-device-tracker",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/calielc/redundant-device-tracker/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

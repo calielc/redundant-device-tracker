@@ -1,0 +1,27 @@
+[project]
+name = "redundant-device-tracker"
+version = "0.0.0"
+description = "Home Assistant integration that combines several device trackers into one"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "C4", "PIE", "PT", "ASYNC", "PERF", "TID"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["custom_components/redundant_device_tracker"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

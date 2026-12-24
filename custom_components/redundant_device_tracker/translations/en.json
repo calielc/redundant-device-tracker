@@ -1,0 +1,85 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "New redundant device tracker",
+        "description": "Pick the first tracker. Add more trackers, each with an optional condition, afterwards under Configure.",
+        "data": {
+          "name": "Name",
+          "tracker": "First tracker",
+          "picture": "Picture"
+        },
+        "data_description": {
+          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
+        }
+      }
+    },
+    "error": {
+      "invalid_picture": "Enter a path that starts with /, or a web address."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Items",
+        "description": "The redundant tracker follows the eligible item that reported last. An item is eligible when it has no condition, or its condition is true.\n\n{items}",
+        "menu_options": {
+          "add_item": "Add an item",
+          "pick_item": "Change or remove an item",
+          "picture": "Change the picture"
+        }
+      },
+      "add_item": {
+        "title": "Add an item",
+        "description": "Leave the condition empty for an item that is always eligible. A condition compares the state of an entity, or one of its attributes, with a value, like in an automation.",
+        "data": {
+          "tracker": "Device tracker",
+          "entity": "Only when this entity",
+          "attribute": "Attribute (empty = its state)",
+          "state": "Is equal to"
+        }
+      },
+      "pick_item": {
+        "title": "Which item?",
+        "data": {
+          "item": "Item"
+        }
+      },
+      "edit_item": {
+        "title": "Change an item",
+        "description": "Change the fields, or switch on \"Remove this item\".",
+        "data": {
+          "tracker": "Device tracker",
+          "entity": "Only when this entity",
+          "attribute": "Attribute (empty = its state)",
+          "state": "Is equal to",
+          "remove": "Remove this item"
+        }
+      },
+      "picture": {
+        "title": "Change the picture",
+        "data": {
+          "picture": "Picture"
+        },
+        "data_description": {
+          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
+        }
+      }
+    },
+    "error": {
+      "state_required": "Enter the state the entity must have.",
+      "entity_required": "Pick the entity this condition is about.",
+      "invalid_picture": "Enter a path that starts with /, or a web address."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_update": {
+        "name": "Last update"
+      },
+      "updated_by": {
+        "name": "Updated by"
+      }
+    }
+  }
+}

@@ -8,7 +8,7 @@ from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.components.zone import DOMAIN as ZONE_DOMAIN
 from homeassistant.components.zone import ENTITY_ID_HOME
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_HOME, STATE_NOT_HOME
+from homeassistant.const import ATTR_ENTITY_PICTURE, STATE_HOME, STATE_NOT_HOME
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
@@ -17,7 +17,16 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTR_ACTIVE_SOURCE, ATTR_REASON, ATTR_SOURCES, CONF_ITEMS, DOMAIN, SIGNAL_RESYNC, SIGNAL_UPDATED
+from .const import (
+    ATTR_ACTIVE_SOURCE,
+    ATTR_REASON,
+    ATTR_SOURCES,
+    CONF_ITEMS,
+    CONF_PICTURE,
+    DOMAIN,
+    SIGNAL_RESYNC,
+    SIGNAL_UPDATED,
+)
 from .resolver import UNUSABLE_STATES, Item, Resolution, item_from_mapping, resolve
 
 
@@ -55,11 +64,14 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_entity_picture: str | None = None
     _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry) -> None:
         """Read the items from the entry."""
         self._items: list[Item] = [item_from_mapping(item) for item in entry.options.get(CONF_ITEMS, [])]
+        self._own_picture: str | None = entry.options.get(CONF_PICTURE)
+        self._attr_entity_picture = self._own_picture
         self._trackers = {item.tracker for item in self._items}
         self._fixes: dict[str, list[Any]] = {}
         self._seen: dict[str, float] = {}
@@ -85,6 +97,23 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
 
     def _resolve(self) -> Resolution:
         return resolve(self._items, self._value_of, self._seen)
+
+    @callback
+    def _update_picture(self) -> bool:
+        """Take the picture of the first tracker in the list that has one. True when it changed.
+
+        It does not depend on the followed tracker, so the picture on the map stays the same.
+        A picture that was set in the options always wins.
+        """
+        if self._own_picture:
+            return False
+        for item in self._items:
+            state = self.hass.states.get(item.tracker)
+            if state and (picture := state.attributes.get(ATTR_ENTITY_PICTURE)):
+                changed = picture != self._attr_entity_picture
+                self._attr_entity_picture = picture
+                return changed
+        return False
 
     def _source_attributes(self) -> Mapping[str, Any]:
         if self._resolution.source and (state := self.hass.states.get(self._resolution.source)):
@@ -144,15 +173,19 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
             resolution = self._resolve()
             choice_changed = resolution != self._resolution
             self._resolution = resolution
+            picture_changed = self._update_picture()
             if choice_changed or (reported and entity_id == resolution.source):
                 self.async_write_ha_state()
                 self._announce()
+            elif picture_changed:
+                self.async_write_ha_state()
 
         await self._restore_reports()
         for tracker in self._trackers:
             if (state := self.hass.states.get(tracker)) is not None:
                 self._note_report(state, state.last_updated.timestamp())
         self._resolution = self._resolve()
+        self._update_picture()
         self.async_on_remove(async_track_state_change_event(self.hass, self._watched, _changed))
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_RESYNC.format(self._entry_id), self._announce))
 

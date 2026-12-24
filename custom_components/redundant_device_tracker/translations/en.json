@@ -6,9 +6,16 @@
         "description": "Pick the first tracker. Add more trackers, each with an optional condition, afterwards under Configure.",
         "data": {
           "name": "Name",
-          "tracker": "First tracker"
+          "tracker": "First tracker",
+          "picture": "Picture"
+        },
+        "data_description": {
+          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
         }
       }
+    },
+    "error": {
+      "invalid_picture": "Enter a path that starts with /, or a web address."
     }
   },
   "options": {
@@ -18,7 +25,8 @@
         "description": "The redundant tracker follows the eligible item that reported last. An item is eligible when it has no condition, or its condition is true.\n\n{items}",
         "menu_options": {
           "add_item": "Add an item",
-          "pick_item": "Change or remove an item"
+          "pick_item": "Change or remove an item",
+          "picture": "Change the picture"
         }
       },
       "add_item": {
@@ -47,11 +55,21 @@
           "state": "Is equal to",
           "remove": "Remove this item"
         }
+      },
+      "picture": {
+        "title": "Change the picture",
+        "data": {
+          "picture": "Picture"
+        },
+        "data_description": {
+          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
+        }
       }
     },
     "error": {
       "state_required": "Enter the state the entity must have.",
-      "entity_required": "Pick the entity this condition is about."
+      "entity_required": "Pick the entity this condition is about.",
+      "invalid_picture": "Enter a path that starts with /, or a web address."
     }
   },
   "entity": {

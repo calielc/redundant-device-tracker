@@ -4,8 +4,8 @@ from typing import Any
 
 import probatio
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
-from homeassistant.const import CONF_NAME
-from homeassistant.core import callback
+from homeassistant.const import ATTR_FRIENDLY_NAME, CONF_NAME
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -23,6 +23,7 @@ from .const import (
     CONF_ENTITY,
     CONF_ITEM,
     CONF_ITEMS,
+    CONF_PICTURE,
     CONF_REMOVE,
     CONF_STATE,
     CONF_TRACKER,
@@ -32,11 +33,22 @@ from .const import (
 TRACKER_DOMAINS = ["device_tracker", "person"]
 
 
-def _item_label(number: int, item: dict[str, str]) -> str:
+def _entity_label(hass: HomeAssistant, entity_id: str, *, markdown: bool) -> str:
+    """The friendly name of an entity with its ID, or only the ID when the entity has no name."""
+    state = hass.states.get(entity_id)
+    name = state.attributes.get(ATTR_FRIENDLY_NAME) if state else None
+    if markdown:
+        return f"{name} `{entity_id}`" if name else f"`{entity_id}`"
+    return f"{name} [{entity_id}]" if name else entity_id
+
+
+def _item_label(hass: HomeAssistant, number: int, item: dict[str, str], *, markdown: bool) -> str:
     """One line for the item: its tracker and, when it has one, its condition."""
-    label = f"{number}. {item[CONF_TRACKER]}"
+    label = f"{number}. {_entity_label(hass, item[CONF_TRACKER], markdown=markdown)}"
     if entity := item.get(CONF_ENTITY):
-        subject = f"{entity} attribute {item[CONF_ATTRIBUTE]}" if item.get(CONF_ATTRIBUTE) else entity
+        subject = _entity_label(hass, entity, markdown=markdown)
+        if attribute := item.get(CONF_ATTRIBUTE):
+            subject += f" attribute {attribute}"
         label += f" when {subject} is {item.get(CONF_STATE, '')}"
     return label
 
@@ -75,6 +87,14 @@ def _check_item(user_input: dict[str, Any]) -> dict[str, str]:
     return errors
 
 
+def _check_picture(user_input: dict[str, Any]) -> dict[str, str]:
+    """A picture is a path on this Home Assistant, or a web address."""
+    picture = user_input.get(CONF_PICTURE)
+    if picture and not picture.startswith(("/", "https://", "http://")):
+        return {CONF_PICTURE: "invalid_picture"}
+    return {}
+
+
 def _clean(user_input: dict[str, Any]) -> dict[str, str]:
     return {key: value for key, value in user_input.items() if value}
 
@@ -95,13 +115,13 @@ class RedundantDeviceTrackerOptionsFlow(OptionsFlowWithReload):
         return [e.entity_id for e in er.async_entries_for_config_entry(registry, self.config_entry.entry_id)]
 
     def _save(self, items: list[dict[str, str]]) -> ConfigFlowResult:
-        return self.async_create_entry(data={CONF_ITEMS: items})
+        return self.async_create_entry(data={**self.config_entry.options, CONF_ITEMS: items})
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """List the items and offer what can be done with them."""
         items = self._items()
-        menu = ["add_item", "pick_item"] if items else ["add_item"]
-        summary = "\n".join(_item_label(number, item) for number, item in enumerate(items, 1))
+        menu = ["add_item", "pick_item", "picture"] if items else ["add_item", "picture"]
+        summary = "\n".join(_item_label(self.hass, number, item, markdown=True) for number, item in enumerate(items, 1))
         return self.async_show_menu(
             step_id="init",
             menu_options=menu,
@@ -119,13 +139,32 @@ class RedundantDeviceTrackerOptionsFlow(OptionsFlowWithReload):
             step_id="add_item", data_schema=_item_schema(user_input, exclude=self._own_entities()), errors=errors
         )
 
+    async def async_step_picture(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Set the picture, or clear it to use the one of the trackers."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = _check_picture(user_input)
+            if not errors:
+                options = {key: value for key, value in self.config_entry.options.items() if key != CONF_PICTURE}
+                return self.async_create_entry(data={**options, **_clean(user_input)})
+        current = self.config_entry.options if user_input is None else user_input
+        schema = probatio.Schema(
+            {
+                probatio.Optional(
+                    CONF_PICTURE, description={"suggested_value": current.get(CONF_PICTURE)}
+                ): TextSelector(TextSelectorConfig())
+            }
+        )
+        return self.async_show_form(step_id="picture", data_schema=schema, errors=errors)
+
     async def async_step_pick_item(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Pick the item to change or remove."""
         if user_input is not None:
             self._index = int(user_input[CONF_ITEM]) - 1
             return await self.async_step_edit_item()
         options = [
-            {"value": str(number), "label": _item_label(number, item)} for number, item in enumerate(self._items(), 1)
+            {"value": str(number), "label": _item_label(self.hass, number, item, markdown=False)}
+            for number, item in enumerate(self._items(), 1)
         ]
         schema = probatio.Schema(
             {
@@ -168,16 +207,21 @@ class RedundantDeviceTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the name and the first tracker. More items are added under Configure."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                title=user_input[CONF_NAME],
-                data={},
-                options={CONF_ITEMS: [{CONF_TRACKER: user_input[CONF_TRACKER]}]},
-            )
+            errors = _check_picture(user_input)
+            if not errors:
+                options: dict[str, Any] = {CONF_ITEMS: [{CONF_TRACKER: user_input[CONF_TRACKER]}]}
+                if picture := user_input.get(CONF_PICTURE):
+                    options[CONF_PICTURE] = picture
+                return self.async_create_entry(title=user_input[CONF_NAME], data={}, options=options)
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_NAME): TextSelector(TextSelectorConfig()),
                 probatio.Required(CONF_TRACKER): EntitySelector(EntitySelectorConfig(domain=TRACKER_DOMAINS)),
+                probatio.Optional(CONF_PICTURE): TextSelector(TextSelectorConfig()),
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema)
+        return self.async_show_form(
+            step_id="user", data_schema=self.add_suggested_values_to_schema(schema, user_input), errors=errors
+        )

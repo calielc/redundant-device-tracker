@@ -9,6 +9,7 @@ CONF_ATTRIBUTE = "attribute"
 CONF_STATE = "state"
 CONF_ITEM = "item"
 CONF_REMOVE = "remove"
+CONF_PICTURE = "picture"
 
 ATTR_ACTIVE_SOURCE = "active_source"
 ATTR_REASON = "reason"

@@ -44,7 +44,7 @@ To install by hand, copy the folder `custom_components/redundant_device_tracker`
 
 ## Configuration
 
-Enter a name and pick the first tracker. Then choose **Configure** on the entry to add, change or remove items.
+Enter a name, pick the first tracker and, if you want, set a picture. Then choose **Configure** on the entry to add, change or remove items, or to change the picture.
 
 | Field | Meaning |
 |---|---|
@@ -69,6 +69,8 @@ Each entry is one device with three entities.
 | Device tracker | The position of the followed tracker |
 | Last update | When the followed tracker last reported |
 | Updated by | The entity ID of the followed tracker |
+
+The map shows the picture you set: a path such as `/local/car.png` for a file in the `www` folder of your configuration, or a web address. Without one, the device tracker uses the picture of the first tracker in the list that has one.
 
 The device tracker also has these attributes:
 

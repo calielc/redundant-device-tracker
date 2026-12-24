@@ -201,6 +201,60 @@ async def test_restart_keeps_who_reported_last(hass: HomeAssistant) -> None:
     assert hass.states.get(ENTITY).attributes["active_source"] == TAG
 
 
+async def test_picture_of_the_first_tracker_that_has_one(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    assert "entity_picture" not in hass.states.get(ENTITY).attributes
+
+    # The phone has a picture first, for example because the tag loads later.
+    hass.states.async_set(PHONE, "not_home", {**_gps(51.4700, 5.4800), "entity_picture": "/phone.png"})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == "/phone.png"
+    last_update = hass.states.get("sensor.my_car_last_update").state
+    hass.states.async_set(TAG, "home", {**_gps(51.4657, 5.4855), "entity_picture": "/car.png"})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == "/car.png"
+    assert hass.states.get("sensor.my_car_last_update").state == last_update
+
+    # It stays the picture of the car while the phone is followed.
+    hass.states.async_set(BT, "on")
+    hass.states.async_set(PHONE, "not_home", {**_gps(51.5100, 5.5100), "entity_picture": "/phone.png"})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] == PHONE
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == "/car.png"
+
+
+async def test_own_picture_wins_and_can_be_changed(hass: HomeAssistant) -> None:
+    hass.states.async_set(TAG, "home", {**_gps(51.4657, 5.4855), "entity_picture": "/car.png"})
+    setup = {"name": "My car", "tracker": TAG}
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {**setup, "picture": "car.png"})
+    assert result["errors"] == {"picture": "invalid_picture"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {**setup, "picture": "/local/a.png"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == "/local/a.png"
+
+    # Changing the items keeps the picture.
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "add_item"})
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"tracker": PHONE})
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == "/local/a.png"
+
+    # Another picture, and then none: back to the picture of the tag. The items stay.
+    for answer, picture in (({"picture": "https://example.com/b.png"}, "https://example.com/b.png"), ({}, "/car.png")):
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "picture"})
+        if answer:
+            flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"picture": "b.png"})
+            assert flow["errors"] == {"picture": "invalid_picture"}
+        await hass.config_entries.options.async_configure(flow["flow_id"], answer)
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY).attributes["entity_picture"] == picture
+        assert entry.options[CONF_ITEMS] == [{"tracker": TAG}, {"tracker": PHONE}]
+
+
 async def test_zone_change_without_coordinates_is_a_report(hass: HomeAssistant) -> None:
     zone = {"latitude": 51.0, "longitude": 5.0, "radius": 100, "passive": False, "friendly_name": "Work"}
     hass.states.async_set("zone.a", "0", zone)
@@ -226,6 +280,23 @@ async def test_sensors_say_who_updated_and_when(hass: HomeAssistant, freezer: Fr
     assert hass.states.get(at).state == "2026-01-01T10:05:00+00:00"
 
 
+async def test_items_are_listed_with_names_and_ids(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    hass.states.async_set(TAG, "home", {**_gps(51.4657, 5.4855), "friendly_name": "Car tag"})
+    hass.states.async_set(BT, "off", {"friendly_name": "Connected to car"})
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    # The phone has no friendly name: only its ID is shown.
+    assert flow["description_placeholders"]["items"] == (
+        f"1. Car tag `{TAG}`\n2. `{PHONE}` when Connected to car `{BT}` is on"
+    )
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "pick_item"})
+    options = flow["data_schema"].schema["item"].config["options"]
+    assert [option["label"] for option in options] == [
+        f"1. Car tag [{TAG}]",
+        f"2. {PHONE} when Connected to car [{BT}] is on",
+    ]
+
+
 async def test_own_tracker_cannot_be_an_item(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     flow = await hass.config_entries.options.async_init(entry.entry_id)
@@ -244,8 +315,8 @@ async def test_config_flow_options_and_delete(hass: HomeAssistant) -> None:
 
     flow = await hass.config_entries.options.async_init(entry.entry_id)
     assert flow["type"] is FlowResultType.MENU
-    assert flow["menu_options"] == ["add_item", "pick_item"]
-    assert flow["description_placeholders"]["items"] == f"1. {TAG}"
+    assert flow["menu_options"] == ["add_item", "pick_item", "picture"]
+    assert flow["description_placeholders"]["items"] == f"1. `{TAG}`"
 
     flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "add_item"})
     flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"tracker": PHONE, "entity": BT})

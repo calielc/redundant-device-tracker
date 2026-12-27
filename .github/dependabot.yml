@@ -18,3 +18,11 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # Pinned in requirements_test.txt: newer versions break the test package of Home Assistant.
+      # Only version updates are ignored, so security updates still arrive.
+      - dependency-name: habluetooth
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch

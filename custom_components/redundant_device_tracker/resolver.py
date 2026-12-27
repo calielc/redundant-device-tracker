@@ -1,6 +1,6 @@
 """Pick which tracker of a group a redundant tracker follows. Pure logic, no Home Assistant objects."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +15,8 @@ class Item:
     entity: str | None = None
     attribute: str | None = None
     state: str | None = None
+    moving_entity: str | None = None
+    moving_state: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +33,8 @@ type ValueOf = Callable[[str, str | None], str | None]
 
 def item_from_mapping(data: Mapping[str, Any]) -> Item:
     """Build an item from its stored form; empty strings mean "not set"."""
-    return Item(data["tracker"], data.get("entity") or None, data.get("attribute") or None, data.get("state") or None)
+    keys = ("entity", "attribute", "state", "moving_entity", "moving_state")
+    return Item(data["tracker"], *(data.get(key) or None for key in keys))
 
 
 def condition_holds(item: Item, value_of: ValueOf) -> bool:
@@ -60,3 +63,34 @@ def resolve(items: Sequence[Item], value_of: ValueOf, seen: Mapping[str, float])
     if best is None:
         return Resolution(None, "no eligible tracker has data")
     return Resolution(best[2].tracker, f"item {best[1]}: latest report")
+
+
+def known_match(value_of: ValueOf, entity: str, attribute: str | None, expected: str | None) -> bool | None:
+    """Whether the entity has the expected value. None while the entity itself has no data."""
+    state = value_of(entity, None)
+    if state is None or state in UNUSABLE_STATES:
+        return None
+    value = value_of(entity, attribute)
+    return value is not None and (expected is None or value.casefold() == expected.casefold())
+
+
+def moving_items(items: Sequence[Item], value_of: ValueOf, moving: Set[Item]) -> frozenset[Item]:
+    """The items that say the thing moves. `moving` holds the ones that said so before.
+
+    An item with a condition starts to move when its moving rule is true as well, and moves until the condition ends.
+    So a car that waits at a traffic light still moves. Without a condition, the moving rule alone decides.
+    An entity without data changes nothing.
+    """
+    result: set[Item] = set()
+    for item in items:
+        if item.moving_entity is None:
+            continue
+        starts = known_match(value_of, item.moving_entity, None, item.moving_state)
+        if item.entity is None:
+            moves = starts
+        else:
+            holds = known_match(value_of, item.entity, item.attribute, item.state)
+            moves = True if holds and starts else False if holds is False else None
+        if moves or (moves is None and item in moving):
+            result.add(item)
+    return frozenset(result)

@@ -23,10 +23,12 @@ from .const import (
     ATTR_SOURCES,
     CONF_ITEMS,
     CONF_PICTURE,
+    CONF_TYPE,
     DOMAIN,
     SIGNAL_RESYNC,
     SIGNAL_UPDATED,
 )
+from .motion import OTHER, PROFILES, Fix, meters
 from .resolver import UNUSABLE_STATES, Item, Resolution, item_from_mapping, resolve
 
 
@@ -45,6 +47,13 @@ def _fix(state: State | None) -> list[Any] | None:
     if attributes.get("latitude") is None:
         return [state.state, sorted(attributes.get("in_zones") or [])]
     return [state.state, attributes["latitude"], attributes.get("longitude"), attributes.get("gps_accuracy")]
+
+
+def _adds_nothing(new: list[Any], known: list[Any] | None) -> bool:
+    """Whether a position is less accurate than the known one, and its range includes the known one."""
+    if known is None or len(new) != 4 or len(known) != 4 or (new[3] or 0) <= (known[3] or 0):
+        return False
+    return meters(Fix(0, new[1], new[2]), Fix(0, known[1], known[2])) <= new[3]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +81,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         self._items: list[Item] = [item_from_mapping(item) for item in entry.options.get(CONF_ITEMS, [])]
         self._own_picture: str | None = entry.options.get(CONF_PICTURE)
         self._attr_entity_picture = self._own_picture
+        self._attr_icon = PROFILES[entry.options.get(CONF_TYPE, OTHER)].icon
         self._trackers = {item.tracker for item in self._items}
         self._fixes: dict[str, list[Any]] = {}
         self._seen: dict[str, float] = {}
@@ -129,12 +139,19 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
 
     @callback
     def _note_report(self, state: State | None, when: float) -> bool:
-        """Remember what a tracker reports. False when it has no data, or repeats its last report.
+        """Remember what a tracker reports. False when it has no data, repeats its last report, or adds nothing.
 
         A tracker that was unavailable and comes back with the same position repeats itself.
         """
         fix = _fix(state)
         if state is None or fix is None or self._fixes.get(state.entity_id) == fix:
+            return False
+        source = self._resolve().source
+        if source in self._seen and _adds_nothing(fix, self._fixes.get(source)):
+            if state.entity_id != source:
+                # Keep it for when the followed tracker is no longer eligible, but do not follow it now.
+                self._fixes[state.entity_id] = fix
+                self._seen[state.entity_id] = min(when, self._seen[source] - 0.001)
             return False
         self._fixes[state.entity_id] = fix
         self._seen[state.entity_id] = when
@@ -190,6 +207,12 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_RESYNC.format(self._entry_id), self._announce))
 
     @property
+    def _position(self) -> list[Any]:
+        """Latitude, longitude and accuracy as last accepted from the followed tracker. Empty without coordinates."""
+        fix = self._fixes.get(self._resolution.source or "", [])
+        return fix[1:] if len(fix) == 4 else []
+
+    @property
     def source_type(self) -> SourceType | str:
         """The followed tracker's own type, GPS when unknown."""
         return self._source_attributes().get("source_type", SourceType.GPS)
@@ -197,17 +220,17 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
     @property
     def latitude(self) -> float | None:
         """Latitude of the followed tracker."""
-        return self._source_attributes().get("latitude")
+        return self._position[0] if self._position else None
 
     @property
     def longitude(self) -> float | None:
         """Longitude of the followed tracker."""
-        return self._source_attributes().get("longitude")
+        return self._position[1] if self._position else None
 
     @property
     def location_accuracy(self) -> float:
         """Accuracy of the followed tracker."""
-        return self._source_attributes().get("gps_accuracy", 0)
+        return (self._position[2] or 0) if self._position else 0
 
     @property
     def in_zones(self) -> list[str] | None:

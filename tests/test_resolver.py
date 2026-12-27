@@ -1,6 +1,6 @@
 """Which tracker of the group is followed, with today's car and phones as the scenario."""
 
-from custom_components.redundant_device_tracker.resolver import Item, resolve
+from custom_components.redundant_device_tracker.resolver import Item, moving_items, resolve
 
 TAG = "device_tracker.car_tag"
 ANNA = "device_tracker.anna_phone"
@@ -64,3 +64,21 @@ def test_condition_on_an_attribute() -> None:
 
 def test_nothing_reports() -> None:
     assert resolve(ITEMS, _lookup({}), {}).source is None
+
+
+def test_moving_rule_without_condition_follows_the_rule() -> None:
+    item = Item(TAG, moving_entity="sensor.speed", moving_state="driving")
+    values = {("sensor.speed", None): "Driving"}
+    assert moving_items([item], _lookup(values), frozenset()) == {item}
+    values[("sensor.speed", None)] = "unavailable"
+    assert moving_items([item], _lookup(values), {item}) == {item}
+    values[("sensor.speed", None)] = "still"
+    assert moving_items([item], _lookup(values), {item}) == frozenset()
+
+
+def test_missing_attribute_ends_the_movement() -> None:
+    item = Item(ANNA, "sensor.phone", "connected_to", "Car", "sensor.activity", "in_vehicle")
+    values = {("sensor.phone", None): "1", ("sensor.phone", "connected_to"): "Car"}
+    assert moving_items([item], _lookup(values), {item}) == {item}
+    del values[("sensor.phone", "connected_to")]
+    assert moving_items([item], _lookup(values), {item}) == frozenset()

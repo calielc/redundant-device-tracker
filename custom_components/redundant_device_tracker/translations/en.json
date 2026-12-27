@@ -6,16 +6,21 @@
         "description": "Pick the first tracker. Add more trackers, each with an optional condition, afterwards under Configure.",
         "data": {
           "name": "Name",
+          "type": "Type",
           "tracker": "First tracker",
-          "picture": "Picture"
+          "picture_upload": "Picture",
+          "picture": "Or a path or web address"
         },
         "data_description": {
-          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
+          "type": "It decides how positions are read to know if it moves.",
+          "picture_upload": "Upload an image. Leave both picture fields empty to use the picture of the first tracker that has one.",
+          "picture": "For example /local/car.png, for a file in the www folder of your configuration."
         }
       }
     },
     "error": {
-      "invalid_picture": "Enter a path that starts with /, or a web address."
+      "invalid_picture": "Enter a path that starts with /, or a web address.",
+      "not_uploaded": "Upload the image here. Images from other media folders cannot be shown on the map."
     }
   },
   "options": {
@@ -26,6 +31,8 @@
         "menu_options": {
           "add_item": "Add an item",
           "pick_item": "Change or remove an item",
+          "type": "Change the type",
+          "thresholds": "Change the thresholds",
           "picture": "Change the picture"
         }
       },
@@ -36,7 +43,12 @@
           "tracker": "Device tracker",
           "entity": "Only when this entity",
           "attribute": "Attribute (empty = its state)",
-          "state": "Is equal to"
+          "state": "Is equal to",
+          "moving_entity": "Moving when this entity",
+          "moving_state": "Is equal to"
+        },
+        "data_description": {
+          "moving_entity": "Optional. Positions already show if the thing moves. This rule shows it sooner. With a condition above, it moves from the moment both are true until the condition ends."
         }
       },
       "pick_item": {
@@ -53,23 +65,71 @@
           "entity": "Only when this entity",
           "attribute": "Attribute (empty = its state)",
           "state": "Is equal to",
+          "moving_entity": "Moving when this entity",
+          "moving_state": "Is equal to",
           "remove": "Remove this item"
+        },
+        "data_description": {
+          "moving_entity": "Optional. Positions already show if the thing moves. This rule shows it sooner. With a condition above, it moves from the moment both are true until the condition ends."
         }
       },
       "picture": {
         "title": "Change the picture",
         "data": {
-          "picture": "Picture"
+          "picture_upload": "Picture",
+          "picture": "Or a path or web address"
         },
         "data_description": {
-          "picture": "A path such as /local/car.png, or a web address. Leave it empty to use the picture of the first tracker that has one."
+          "picture_upload": "Upload an image. Leave both picture fields empty to use the picture of the first tracker that has one.",
+          "picture": "For example /local/car.png, for a file in the www folder of your configuration."
+        }
+      },
+      "type": {
+        "title": "Change the type",
+        "data": {
+          "type": "Type"
+        },
+        "data_description": {
+          "type": "It decides how positions are read to know if it moves. Another type starts with its own thresholds."
+        }
+      },
+      "thresholds": {
+        "title": "Change the thresholds",
+        "description": "They decide when it counts as moving or stopped. The numbers of this type are {range_meters} m, {stop_minutes} min, {silence_minutes} min, {speed_kmh} km/h, and a gray area from {stopped_below}% to {moving_above}%.\n\nSaved gray area, {low}% to {high}%:\n\n`Stopped 0% {bar} 100% Moving`",
+        "data": {
+          "range_meters": "Range of one place",
+          "stop_minutes": "Stopped after",
+          "silence_minutes": "Confidence falls to 40% after",
+          "speed_kmh": "Usual speed"
+        },
+        "data_description": {
+          "range_meters": "Positions closer together than this are the same place. Higher: fewer false trips. Lower: short trips are seen.",
+          "stop_minutes": "Two positions at a new place must be this far apart in time. Higher: short stops do not count. Lower: a stop is known sooner.",
+          "silence_minutes": "How long without a sign of moving until the confidence is down from 60% to 40%.",
+          "speed_kmh": "Only used to estimate when it left."
+        },
+        "sections": {
+          "gray_area": {
+            "name": "Gray area",
+            "description": "Confidence goes from 0% (stopped) to 100% (moving). Between the two edges, it stays what it was.",
+            "data": {
+              "stopped_below": "Stopped from 0% up to",
+              "moving_above": "Moving from here up to 100%"
+            },
+            "data_description": {
+              "stopped_below": "Lower: it takes longer without a sign of moving until it counts as stopped.",
+              "moving_above": "Higher: more positions are needed. Below 50% one far position is enough, below 70% two, below 80% three, below 90% four. From 90% only a moving rule counts."
+            }
+          }
         }
       }
     },
     "error": {
       "state_required": "Enter the state the entity must have.",
-      "entity_required": "Pick the entity this condition is about.",
-      "invalid_picture": "Enter a path that starts with /, or a web address."
+      "entity_required": "Pick the entity to compare.",
+      "invalid_picture": "Enter a path that starts with /, or a web address.",
+      "not_uploaded": "Upload the image here. Images from other media folders cannot be shown on the map.",
+      "edges_crossed": "The gray area must start before it ends. Move \"Stopped\" down or \"Moving\" up."
     }
   },
   "entity": {
@@ -79,6 +139,40 @@
       },
       "updated_by": {
         "name": "Updated by"
+      },
+      "moving_since": {
+        "name": "Moving since"
+      },
+      "moving_duration": {
+        "name": "Moving duration"
+      },
+      "stopped_since": {
+        "name": "Stopped since"
+      },
+      "stopped_duration": {
+        "name": "Stopped duration"
+      },
+      "moving_confidence": {
+        "name": "Moving confidence"
+      }
+    },
+    "binary_sensor": {
+      "moving": {
+        "name": "Moving"
+      }
+    }
+  },
+  "selector": {
+    "type": {
+      "options": {
+        "car": "Car",
+        "motorcycle": "Motorcycle",
+        "bicycle": "Bicycle",
+        "boat": "Boat",
+        "person": "Person",
+        "pet": "Pet",
+        "bag": "Bag",
+        "other": "Something else"
       }
     }
   }

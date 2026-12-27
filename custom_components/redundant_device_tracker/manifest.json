@@ -3,6 +3,7 @@
   "name": "Redundant Device Tracker",
   "codeowners": ["@calielc"],
   "config_flow": true,
+  "dependencies": ["image_upload"],
   "documentation": "https://github.com/calielc/redundant-device-tracker",
   "integration_type": "service",
   "iot_class": "calculated",

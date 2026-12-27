@@ -255,6 +255,47 @@ async def test_own_picture_wins_and_can_be_changed(hass: HomeAssistant) -> None:
         assert entry.options[CONF_ITEMS] == [{"tracker": TAG}, {"tracker": PHONE}]
 
 
+async def test_uploaded_picture(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+
+    def _media(media_id: str) -> dict[str, object]:
+        return {"media_content_id": media_id, "media_content_type": "image/png", "metadata": {}}
+
+    async def _open() -> dict:
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        return await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "picture"})
+
+    async def _suggested() -> dict:
+        flow = await _open()
+        hass.config_entries.options.async_abort(flow["flow_id"])
+        return {str(key): key.description["suggested_value"] for key in flow["data_schema"].schema if key.description}
+
+    upload = {"picture_upload": _media("media-source://image_upload/0a1b")}
+    served = "/api/image/serve/0a1b/512x512"
+
+    # The address of an image in another media folder expires, so it is refused.
+    flow = await _open()
+    flow = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"picture_upload": _media("media-source://media_source/local/car.png")}
+    )
+    assert flow["errors"] == {"picture_upload": "not_uploaded"}
+
+    await hass.config_entries.options.async_configure(flow["flow_id"], upload)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["entity_picture"] == served
+    assert await _suggested() == upload
+
+    # With both fields filled in, the one that is new wins, whichever it is.
+    both = {**upload, "picture": "/local/a.png"}
+    for picture, suggested in (("/local/a.png", {"picture": "/local/a.png"}), (served, upload)):
+        flow = await _open()
+        await hass.config_entries.options.async_configure(flow["flow_id"], both)
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY).attributes["entity_picture"] == picture
+        assert await _suggested() == suggested
+    assert entry.options[CONF_ITEMS] == ITEMS
+
+
 async def test_zone_change_without_coordinates_is_a_report(hass: HomeAssistant) -> None:
     zone = {"latitude": 51.0, "longitude": 5.0, "radius": 100, "passive": False, "friendly_name": "Work"}
     hass.states.async_set("zone.a", "0", zone)
@@ -315,7 +356,7 @@ async def test_config_flow_options_and_delete(hass: HomeAssistant) -> None:
 
     flow = await hass.config_entries.options.async_init(entry.entry_id)
     assert flow["type"] is FlowResultType.MENU
-    assert flow["menu_options"] == ["add_item", "pick_item", "picture"]
+    assert flow["menu_options"] == ["add_item", "pick_item", "type", "thresholds", "picture"]
     assert flow["description_placeholders"]["items"] == f"1. `{TAG}`"
 
     flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"next_step_id": "add_item"})
@@ -348,3 +389,37 @@ async def test_config_flow_options_and_delete(hass: HomeAssistant) -> None:
     flow = await hass.config_entries.options.async_configure(flow["flow_id"], {"tracker": TAG, "remove": True})
     assert flow["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_ITEMS] == [{"tracker": PHONE, "entity": BT, "state": "on"}]
+
+
+async def test_less_accurate_position_in_the_same_range_is_ignored(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    last_update = hass.states.get("sensor.my_car_last_update").state
+
+    def _report(tracker: str, north: float, accuracy: float) -> None:
+        position = {**_gps(52.0 + north / 111_200, 5.0), "gps_accuracy": accuracy}
+        hass.states.async_set(tracker, "home", position)
+
+    async def _position() -> tuple[str, int, float]:
+        await hass.async_block_till_done()
+        attributes = hass.states.get(ENTITY).attributes
+        north = round((attributes["latitude"] - 52.0) * 111_200)
+        return attributes["active_source"], north, attributes["gps_accuracy"]
+
+    # From the followed tracker itself, and from another one. The known position is 5 m accurate.
+    _report(TAG, 0, 5)
+    await hass.async_block_till_done()
+    _report(TAG, 40, 50)
+    assert await _position() == (TAG, 0, 5)
+    hass.states.async_set(BT, "on")
+    await hass.async_block_till_done()
+    _report(TAG, 1, 1)
+    _report(PHONE, 60, 80)
+    assert await _position() == (TAG, 1, 1)
+    assert hass.states.get("sensor.my_car_updated_by").state == TAG
+    assert hass.states.get("sensor.my_car_last_update").state >= last_update
+
+    # Out of range, or more accurate: it counts.
+    _report(PHONE, 100, 80)
+    assert await _position() == (PHONE, 100, 80)
+    _report(TAG, 90, 10)
+    assert await _position() == (TAG, 90, 10)

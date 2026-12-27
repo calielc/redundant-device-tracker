@@ -1,4 +1,4 @@
 pytest-homeassistant-custom-component==0.13.375
 ruff==0.17.8
 # Newer versions break the test package of Home Assistant 2026.10.
-habluetooth==9.0.0
+habluetooth==10.0.1

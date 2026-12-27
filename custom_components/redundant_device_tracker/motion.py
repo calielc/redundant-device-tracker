@@ -33,8 +33,8 @@ class Profile:
 OTHER = "other"
 # The car is measured: its tag scattered up to 190 m around the real place. The other types are estimates.
 PROFILES = {
-    "car": Profile(250, 120, 900, 30, "mdi:car"),
-    "motorcycle": Profile(250, 120, 900, 30, "mdi:motorbike"),
+    "car": Profile(200, 120, 900, 30, "mdi:car"),
+    "motorcycle": Profile(200, 120, 900, 30, "mdi:motorbike"),
     "bicycle": Profile(150, 180, 900, 15, "mdi:bicycle"),
     # A boat drifts, and is slow: it takes more to believe that it left, and longer to believe that it stopped.
     "boat": Profile(300, 600, 1800, 10, "mdi:sail-boat", stopped_below=30, moving_above=70),
@@ -44,8 +44,12 @@ PROFILES = {
     "pet": Profile(150, 300, 900, 4, "mdi:paw", moving_above=70),
     # A bag has a tag like the car, and is carried or driven. With only a tag, the gaps between positions are long.
     "bag": Profile(250, 300, 900, 15, "mdi:bag-personal", stopped_below=30),
-    OTHER: Profile(250, 120, 900, 30),
+    OTHER: Profile(200, 120, 900, 30),
 }
+# Two far positions are different places from this part of the range. A thing that drives slowly is still driving.
+FAR_STEP = 0.5
+# After the condition of a tracker ended, such as a phone that left the car, the silence counts this much sooner.
+ENDED_FACTOR = 5
 # How sure it is that it moves, in percent. These are levels for the evidence, not measured chances.
 SURE = 100
 # While it moves, each far position makes it more sure: 70 after the second one, then 80, then 90.
@@ -80,9 +84,9 @@ def meters(a: Fix, b: Fix) -> float:
     return math.hypot(north, east)
 
 
-def fading(age: float, profile: Profile) -> int:
+def fading(age: float, silence_seconds: float) -> int:
     """How sure it is that it still moves, this long after the last sign of moving."""
-    return max(0, round(NO_SIGN - (NO_SIGN - SILENT) * max(0.0, age) / profile.silence_seconds))
+    return max(0, round(NO_SIGN - (NO_SIGN - SILENT) * max(0.0, age) / silence_seconds))
 
 
 def decide(moving: bool | None, confidence: int | None, profile: Profile) -> bool | None:
@@ -108,6 +112,8 @@ class Motion:
         self._far: Fix | None = None  # parked: one far position that is not believed yet
         self._newest: Fix | None = None
         self._assumed = False  # parked only because there was no sign of moving for long
+        self._ended: float | None = None  # when the last condition ended during this trip
+        self._drove_on = False  # one position after that was at another place
         self._steps = 0  # how many far positions in a row showed that it moves
         self._seen = 0.0  # when it was last seen at the place
 
@@ -128,6 +134,7 @@ class Motion:
         self._seen = fixes[-1].time
         self._far = None
         self._assumed = False
+        self._ended = None
 
     @property
     def last_sign(self) -> float:
@@ -151,15 +158,16 @@ class Motion:
             return None
         if self.moving:
             age = now - self.last_sign
-            if age <= self._profile.silence_seconds / 3:
+            silence = self._profile.silence_seconds / (ENDED_FACTOR if self._ended else 1)
+            if age <= silence / 3:
                 # Positions come minutes apart. This one still counts.
                 return min(MOST_BY_POSITIONS, FIRST_BY_POSITIONS + MORE_BY_POSITION * self._steps)
-            return fading(age, self._profile)
+            return fading(age, silence)
         if self._far:
             # Without a second one, it is worth less and less.
             age = now - self._far.time
             fresh = age <= self._profile.silence_seconds / 3
-            return ONE_FAR_POSITION if fresh else min(ONE_FAR_POSITION, fading(age, self._profile))
+            return ONE_FAR_POSITION if fresh else min(ONE_FAR_POSITION, fading(age, self._profile.silence_seconds))
         if self._assumed:
             return STOPPED_BY_SILENCE
         return 0 if len(self._place) >= SURE_POSITIONS else JUST_STOPPED
@@ -199,7 +207,7 @@ class Motion:
             self._assumed = False
         elif self._far is None:
             self._far = fix
-        elif meters(fix, self._far) > self._profile.same_place_meters:
+        elif meters(fix, self._far) > self._profile.same_place_meters * FAR_STEP:
             # Two far places in a row: it is on its way.
             since = self.left(fix.time)
             if since is None:
@@ -219,6 +227,10 @@ class Motion:
         if meters(fix, self._place[0]) > self._profile.same_place_meters:
             self._place = [fix]
             self._steps += 1
+            if self._ended and fix.time > self._ended:
+                # The first one can be where it parked. After the second one, it drives on without the one that left.
+                self._ended = None if self._drove_on else self._ended
+                self._drove_on = True
             return
         self._place.append(fix)
         if fix.time - self._place[0].time >= self._profile.stop_seconds:
@@ -246,6 +258,11 @@ class Motion:
         elif after_trip and self._newest:
             self._park([self._newest])
 
+    def condition_changed(self, ended: float | None) -> None:
+        """A condition ended at this time, or None: one holds again. The end is a hint that the trip ended."""
+        self._ended = ended if self.moving else None
+        self._drove_on = False
+
     def settle(self) -> None:
         """There was no sign of moving for long: it is parked where it was last seen."""
         self._park(self._place)
@@ -262,6 +279,8 @@ class Motion:
             "seen": self._seen,
             "assumed": self._assumed,
             "steps": self._steps,
+            "ended": self._ended,
+            "drove_on": self._drove_on,
         }
 
     @classmethod
@@ -276,4 +295,6 @@ class Motion:
         motion._seen = data["seen"]
         motion._assumed = data["assumed"]
         motion._steps = data["steps"]
+        motion._ended = data.get("ended")
+        motion._drove_on = data.get("drove_on", False)
         return motion

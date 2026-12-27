@@ -55,7 +55,8 @@ Tags report late, scatter around the real place, and sometimes report a place th
 |---|---|
 | Positions within the range | Stopped. This is only scatter |
 | One far position, and then one back at the old place | Stopped. The far position was wrong |
-| Two far positions in a row, at different places | Moving |
+| Two far positions in a row, more than half the range apart | Moving |
+| Moving, and then the last true condition ends, such as a phone that disconnects from the car | Stopped after a fifth of the time without a sign of moving, 3 minutes for a car. Two later positions on its way undo this |
 | Two positions at the same new place, with enough time between them | Stopped at the new place |
 | Moving, and then no new position for a long time | Stopped where it was last seen |
 
@@ -113,7 +114,7 @@ A far position counts as new for a third of the time of the type, 5 minutes for 
 
 | Type | Range of one place | Stopped after | Confidence falls to 40% after | Usual speed | Gray area |
 |---|---|---|---|---|---|
-| Car, motorcycle, something else | 250 m | 2 min | 15 min | 30 km/h | 40–60% |
+| Car, motorcycle, something else | 200 m | 2 min | 15 min | 30 km/h | 40–60% |
 | Bicycle | 150 m | 3 min | 15 min | 15 km/h | 40–60% |
 | Boat | 300 m | 10 min | 30 min | 10 km/h | 30–70% |
 | Person | 100 m | 5 min | 15 min | 5 km/h | 50–60% |
@@ -300,7 +301,7 @@ For a message that must come at once, give the items a moving rule. With positio
 
 ## Known limits
 
-- A trip that stays within the range of one place is not seen from positions. For a car that is 250 m, unless you change the threshold.
+- A trip that stays within the range of one place is not seen from positions. For a car that is 200 m, unless you change the threshold.
 - Two wrong far positions in a row look like a trip.
 - The history in Home Assistant keeps the moment when a change became known. Only the sensors with since when and for how long, and the attribute `since`, are corrected.
 - When a condition ends, the position goes back to the last report of another eligible tracker, which can be older. **Moving** ignores that older position.

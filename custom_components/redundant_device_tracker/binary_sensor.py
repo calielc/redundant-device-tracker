@@ -90,6 +90,8 @@ class MovingSensor(BinarySensorEntity, RestoreEntity):
         self._confidence: int | None = None
         self._moving: bool | None = None
         self._rule_true = False
+        # Whether an item with a condition has it true now.
+        self._condition_true = False
         self._entry_id = entry.entry_id
         self._attr_unique_id = f"{entry.entry_id}_moving"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name=entry.title)
@@ -116,6 +118,17 @@ class MovingSensor(BinarySensorEntity, RestoreEntity):
         ]
         for fix in sorted(fixes, key=lambda fix: fix.time):
             self._motion.add(fix)
+
+        known = [
+            known_match(self._value_of, item.entity, item.attribute, item.state) for item in self._items if item.entity
+        ]
+        if any(known):
+            if not self._condition_true:
+                self._motion.condition_changed(None)
+            self._condition_true = True
+        elif self._condition_true and None not in known:
+            self._motion.condition_changed(now)
+            self._condition_true = False
 
         before = self._rules
         self._rules = moving_items(self._items, self._value_of, before)
@@ -146,7 +159,7 @@ class MovingSensor(BinarySensorEntity, RestoreEntity):
             confidence = SURE
         elif self._rules:
             by_positions = (confidence or 0) if self._motion.moving else 0
-            confidence = max(fading(now - sign, self._profile), by_positions)
+            confidence = max(fading(now - sign, self._profile.silence_seconds), by_positions)
         was_moving, self._moving = self._moving, decide(self._moving, confidence, self._profile)
         if self._moving is False and (self._rules or self._motion.moving):
             # Nothing says any more that it moves.

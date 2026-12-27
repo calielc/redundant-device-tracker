@@ -425,7 +425,7 @@ async def test_thresholds_can_be_moved(hass: HomeAssistant, freezer: FrozenDateT
         await hass.async_block_till_done()
         return {key: value for key, value in entry.options.items() if key != CONF_ITEMS}
 
-    car: dict[str, Any] = {"range_meters": 250, "stop_minutes": 2, "silence_minutes": 15, "speed_kmh": 30}
+    car: dict[str, Any] = {"range_meters": 200, "stop_minutes": 2, "silence_minutes": 15, "speed_kmh": 30}
     car["gray_area"] = {"stopped_below": 40, "moving_above": 60}
     # Only what differs from the type is stored.
     assert await _change("thresholds", car) == {"type": "car"}
@@ -628,3 +628,29 @@ async def test_old_far_position_is_not_the_start(hass: HomeAssistant, freezer: F
     # Nothing for two hours, and then it drives. The first position was wrong, or another trip.
     assert await _later(hass, freezer, 120, 1000) == "on"
     assert _since(hass) == "12:03"
+
+
+@pytest.mark.parametrize(("places_after", "state"), [((), "off"), ((5000,), "off"), ((5000, 7000), "on")])
+async def test_phone_that_leaves_ends_the_trip_sooner(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, places_after: tuple[int, ...], state: str
+) -> None:
+    """Without a moving rule. The tag is silent after it parked, or shows that somebody else drives on."""
+    freezer.move_to(START)
+    _at(hass, 0)
+    _at(hass, 0, BEN)
+    hass.states.async_set(BEN_BT, "on")
+    await _setup(hass, [{"tracker": TAG}, {"tracker": BEN, "entity": BEN_BT, "state": "on"}])
+    for meters in (1000, 1150, 3000):  # 150 m further is also on its way
+        freezer.tick(timedelta(minutes=1))
+        _at(hass, meters, BEN)
+        await hass.async_block_till_done()
+    assert await _set(hass, BEN_BT, "off") == "on"
+    for meters in places_after:
+        await _later(hass, freezer, 1, meters)
+    assert await _later(hass, freezer, 3) == state
+
+
+async def test_two_far_positions_close_together(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    await _setup_edges(hass, freezer)
+    assert await _later(hass, freezer, 5, 1000) == "off"
+    assert await _later(hass, freezer, 1, 1150) == "on"

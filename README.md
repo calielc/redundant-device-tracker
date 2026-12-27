@@ -40,6 +40,7 @@ You give it a list of items. Each item is a device tracker with an optional cond
 2. Among the eligible items, the tracker that reported last is followed. If two reported at the same time, the item that is higher in the list is followed.
 3. A report is a new state, position or accuracy. A tracker that writes the same position again does not count as a new report. This is also true when it was unavailable in between, or when Home Assistant restarts.
 4. A less accurate position does not replace a more accurate one that is within its range. For example, the position is known to 5 m, and a new one says "within 80 m of here". When the known position is inside those 80 m, it stays. **Last update** and **Updated by** stay too.
+5. When the condition of the followed tracker ends, such as a phone that disconnects from the car, its last position stays until an eligible tracker reports a newer one. So a parked car does not jump back to an older position. This needs a tracker with coordinates.
 
 If the followed tracker has no coordinates, for example a router tracker, its zone is used. A place name that is not one of your zones becomes `not_home`.
 
@@ -62,7 +63,7 @@ Tags report late, scatter around the real place, and sometimes report a place th
 
 ### At home
 
-At home it is never moving. When the last position is in your home zone, **Moving** is `off` and the confidence is 0%, also when a [moving rule](#moving-rules) is true.
+At home it is never moving. When the last position is in your home zone, or can be with its accuracy, **Moving** is `off` and the confidence is 0%, also when a [moving rule](#moving-rules) is true.
 
 - When it comes home, it is stopped since the first position there. One position is enough.
 - When it leaves, **Moving** goes `on` after the first position outside the home zone if a moving rule is true, and after two far positions if not. With a rule, the time counts from when the rule became true, but not from before the last position at home.
@@ -71,6 +72,7 @@ At home it is never moving. When the last position is in your home zone, **Movin
 
 These positions are not used:
 
+- A position of a tracker from before its condition became true. The phone was not in the car yet. This does not work for a condition on an attribute.
 - The very same coordinates with a new time. Some tags repeat their last position while they drive.
 - A position that is older than the newest one. If the tracker has the attribute `location_time`, that is the time of the position. Otherwise it is the time of the update.
 - A position with an accuracy worse than 200 m, or worse than the range of the type when that is smaller.
@@ -304,7 +306,7 @@ For a message that must come at once, give the items a moving rule. With positio
 - A trip that stays within the range of one place is not seen from positions. For a car that is 200 m, unless you change the threshold.
 - Two wrong far positions in a row look like a trip.
 - The history in Home Assistant keeps the moment when a change became known. Only the sensors with since when and for how long, and the attribute `since`, are corrected.
-- When a condition ends, the position goes back to the last report of another eligible tracker, which can be older. **Moving** ignores that older position.
+- When a condition ends, the last position stays until an eligible tracker reports a newer one. That report can be of a position that was measured earlier, because some trackers report late.
 
 ## Development
 

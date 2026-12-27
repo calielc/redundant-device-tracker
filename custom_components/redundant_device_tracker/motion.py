@@ -7,7 +7,7 @@ another far one means that the thing left. The times are then corrected backward
 
 import math
 from collections.abc import Mapping
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from statistics import median
 from typing import Any
 
@@ -75,6 +75,7 @@ class Fix:
     time: float
     latitude: float
     longitude: float
+    accuracy: float = 0
 
 
 def meters(a: Fix, b: Fix) -> float:
@@ -175,7 +176,7 @@ class Motion:
     def parked(self, since: float, now: float, *, assumed: bool = False) -> None:
         """Another signal says that it is parked, at the newest position. Positions from before now are ignored."""
         if self._newest:
-            self._newest = Fix(now, self._newest.latitude, self._newest.longitude)
+            self._newest = replace(self._newest, time=now)
             self._park([self._newest])
         self.moving = False
         self.since = since

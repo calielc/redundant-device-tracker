@@ -49,7 +49,8 @@ def _fix(state: State | None, max_accuracy: float) -> Fix | None:
     when = measured if isinstance(measured, datetime) and measured.tzinfo else state.last_updated
     # A clock that is ahead must not block the positions that follow.
     time = min(when, state.last_updated).timestamp()
-    return Fix(time, state.attributes["latitude"], state.attributes["longitude"])
+    accuracy = state.attributes.get("gps_accuracy") or 0
+    return Fix(time, state.attributes["latitude"], state.attributes["longitude"], accuracy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,9 +104,15 @@ class MovingSensor(BinarySensorEntity, RestoreEntity):
         return None if value is None else str(value)
 
     def _at_home(self) -> bool:
-        """Whether the last position is in the home zone."""
+        """Whether the last position is in the home zone. As in Home Assistant, its accuracy counts."""
         newest, home = self._motion.newest, self.hass.states.get(ENTITY_ID_HOME)
-        return bool(newest and home and in_zone(home, newest.latitude, newest.longitude))
+        return bool(newest and home and in_zone(home, newest.latitude, newest.longitude, newest.accuracy))
+
+    def _counts(self, item: Item, fix: Fix) -> bool:
+        """Whether a position says where the thing is. One from before the condition was true does not."""
+        if item.entity is None or item.attribute or (state := self.hass.states.get(item.entity)) is None:
+            return True
+        return fix.time >= state.last_changed.timestamp()
 
     @callback
     def _update(self, now: float) -> None:
@@ -115,6 +122,7 @@ class MovingSensor(BinarySensorEntity, RestoreEntity):
             for item in self._items
             if condition_holds(item, self._value_of)
             and (fix := _fix(self.hass.states.get(item.tracker), self._max_accuracy))
+            and self._counts(item, fix)
         ]
         for fix in sorted(fixes, key=lambda fix: fix.time):
             self._motion.add(fix)

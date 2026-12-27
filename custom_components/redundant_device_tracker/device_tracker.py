@@ -29,7 +29,7 @@ from .const import (
     SIGNAL_UPDATED,
 )
 from .motion import OTHER, PROFILES, Fix, meters
-from .resolver import UNUSABLE_STATES, Item, Resolution, item_from_mapping, resolve
+from .resolver import UNUSABLE_STATES, Item, Resolution, condition_holds, item_from_mapping, resolve
 
 
 async def async_setup_entry(
@@ -57,15 +57,26 @@ def _adds_nothing(new: list[Any], known: list[Any] | None) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class _Followed:
+    """The last report that the redundant tracker showed."""
+
+    tracker: str
+    fix: list[Any]
+    seen: float
+
+
+@dataclass(frozen=True, slots=True)
 class _StoredReports(ExtraStoredData):
     """The last report of each tracker, kept across restarts and reloads."""
 
     fixes: dict[str, list[Any]]
     seen: dict[str, float]
+    followed: _Followed | None
 
     def as_dict(self) -> dict[str, Any]:
         """Return the data to store."""
-        return {"fixes": self.fixes, "seen": self.seen}
+        followed = self.followed and [self.followed.tracker, self.followed.fix, self.followed.seen]
+        return {"fixes": self.fixes, "seen": self.seen, "followed": followed}
 
 
 class RedundantTracker(TrackerEntity, RestoreEntity):
@@ -85,6 +96,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         self._trackers = {item.tracker for item in self._items}
         self._fixes: dict[str, list[Any]] = {}
         self._seen: dict[str, float] = {}
+        self._followed: _Followed | None = None
         self._resolution = Resolution(None, "not started")
         self._entry_id = entry.entry_id
         self._attr_unique_id = entry.entry_id
@@ -106,7 +118,28 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         return None if value is None else str(value)
 
     def _resolve(self) -> Resolution:
-        return resolve(self._items, self._value_of, self._seen)
+        """Choose the tracker to follow.
+
+        When the condition of the followed tracker ends, its last position stays until an eligible tracker
+        reports a newer one. So a parked car does not jump back to an older position.
+        """
+        found = resolve(self._items, self._value_of, self._seen)
+        last = self._followed
+        if last is None or len(last.fix) != 4 or (found.source and self._seen.get(found.source, 0.0) > last.seen):
+            return found
+        numbers = [number for number, item in enumerate(self._items, start=1) if item.tracker == last.tracker]
+        if any(condition_holds(self._items[number - 1], self._value_of) for number in numbers):
+            return found
+        return Resolution(last.tracker, f"item {numbers[0]}: last position before its condition ended", held=True)
+
+    @callback
+    def _follow(self) -> Resolution:
+        """Choose the tracker to follow, and remember its report."""
+        resolution = self._resolve()
+        source = resolution.source
+        if source and not resolution.held and source in self._fixes:
+            self._followed = _Followed(source, self._fixes[source], self._seen[source])
+        return resolution
 
     @callback
     def _update_picture(self) -> bool:
@@ -134,7 +167,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
     def _announce(self) -> None:
         """Tell the sensors which tracker produced the current position, and when it reported."""
         source = self._resolution.source
-        reported = dt_util.utc_from_timestamp(self._seen[source]) if source in self._seen else None
+        reported = dt_util.utc_from_timestamp(self._followed.seen) if source and self._followed else None
         async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self._entry_id), source, reported)
 
     @callback
@@ -146,12 +179,17 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         fix = _fix(state)
         if state is None or fix is None or self._fixes.get(state.entity_id) == fix:
             return False
-        source = self._resolve().source
-        if source in self._seen and _adds_nothing(fix, self._fixes.get(source)):
-            if state.entity_id != source:
+        resolution = self._resolve()
+        source, known, seen = resolution.source, None, 0.0
+        if resolution.held and self._followed:
+            known, seen = self._followed.fix, self._followed.seen
+        elif source in self._seen:
+            known, seen = self._fixes.get(source), self._seen[source]
+        if _adds_nothing(fix, known):
+            if state.entity_id != source or resolution.held:
                 # Keep it for when the followed tracker is no longer eligible, but do not follow it now.
                 self._fixes[state.entity_id] = fix
-                self._seen[state.entity_id] = min(when, self._seen[source] - 0.001)
+                self._seen[state.entity_id] = min(when, seen - 0.001)
             return False
         self._fixes[state.entity_id] = fix
         self._seen[state.entity_id] = when
@@ -160,7 +198,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
         """Keep the last reports, so that a restart does not make an old position look new."""
-        return _StoredReports(dict(self._fixes), dict(self._seen))
+        return _StoredReports(dict(self._fixes), dict(self._seen), self._followed)
 
     async def _restore_reports(self) -> None:
         """Load the last reports of the trackers that are still in the group."""
@@ -171,6 +209,8 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         for tracker in self._trackers & fixes.keys() & seen.keys():
             self._fixes[tracker] = fixes[tracker]
             self._seen[tracker] = seen[tracker]
+        if (followed := data.get("followed")) and followed[0] in self._trackers:
+            self._followed = _Followed(*followed)
 
     async def async_added_to_hass(self) -> None:
         """Follow the group."""
@@ -187,11 +227,11 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
             reported = entity_id in self._trackers and self._note_report(
                 event.data["new_state"], event.time_fired.timestamp()
             )
-            resolution = self._resolve()
+            resolution = self._follow()
             choice_changed = resolution != self._resolution
             self._resolution = resolution
             picture_changed = self._update_picture()
-            if choice_changed or (reported and entity_id == resolution.source):
+            if choice_changed or (reported and entity_id == resolution.source and not resolution.held):
                 self.async_write_ha_state()
                 self._announce()
             elif picture_changed:
@@ -201,7 +241,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
         for tracker in self._trackers:
             if (state := self.hass.states.get(tracker)) is not None:
                 self._note_report(state, state.last_updated.timestamp())
-        self._resolution = self._resolve()
+        self._resolution = self._follow()
         self._update_picture()
         self.async_on_remove(async_track_state_change_event(self.hass, self._watched, _changed))
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_RESYNC.format(self._entry_id), self._announce))
@@ -209,7 +249,7 @@ class RedundantTracker(TrackerEntity, RestoreEntity):
     @property
     def _position(self) -> list[Any]:
         """Latitude, longitude and accuracy as last accepted from the followed tracker. Empty without coordinates."""
-        fix = self._fixes.get(self._resolution.source or "", [])
+        fix = self._followed.fix if self._resolution.source and self._followed else []
         return fix[1:] if len(fix) == 4 else []
 
     @property

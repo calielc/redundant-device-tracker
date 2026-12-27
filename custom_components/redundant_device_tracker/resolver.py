@@ -21,10 +21,11 @@ class Item:
 
 @dataclass(frozen=True, slots=True)
 class Resolution:
-    """The chosen tracker and why."""
+    """The chosen tracker and why. `held` means it is not eligible any more, but its last position stays."""
 
     source: str | None
     reason: str
+    held: bool = False
 
 
 # Returns the state of an entity, or the value of one of its attributes, as text. None when it is missing.

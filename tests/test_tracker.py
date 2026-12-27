@@ -66,10 +66,48 @@ async def test_condition_alone_switches_the_source(hass: HomeAssistant) -> None:
     await _setup(hass)
     hass.states.async_set(PHONE, "not_home", _gps(51.5100, 5.5100))
     await hass.async_block_till_done()
-    for bluetooth, source in (("on", PHONE), ("off", TAG)):
-        hass.states.async_set(BT, bluetooth)
-        await hass.async_block_till_done()
-        assert hass.states.get(ENTITY).attributes["active_source"] == source
+    assert hass.states.get(ENTITY).attributes["active_source"] == TAG
+    hass.states.async_set(BT, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["active_source"] == PHONE
+
+
+async def test_last_position_stays_when_the_condition_ends(hass: HomeAssistant) -> None:
+    """The phone disconnects at home. The tag still has an older position, on the road."""
+    entry = await _setup(hass)
+
+    def _shown() -> tuple[str, float]:
+        attributes = hass.states.get(ENTITY).attributes
+        return attributes["active_source"], attributes["latitude"]
+
+    hass.states.async_set(BT, "on")
+    hass.states.async_set(PHONE, "home", _gps(52.0000, 5.0000))
+    await hass.async_block_till_done()
+    last_update = hass.states.get("sensor.my_car_last_update").state
+    hass.states.async_set(BT, "off")
+    await hass.async_block_till_done()
+    assert _shown() == (PHONE, 52.0000)
+    assert hass.states.get(ENTITY).attributes["reason"] == "item 2: last position before its condition ended"
+
+    # The phone walks away, first with a position that is not accurate. The car stays, also after a reload.
+    hass.states.async_set(PHONE, "home", {**_gps(52.0001, 5.0000), "gps_accuracy": 50})
+    await hass.async_block_till_done()
+    hass.states.async_set(PHONE, "not_home", _gps(52.0500, 5.0000))
+    await hass.async_block_till_done()
+    assert _shown() == (PHONE, 52.0000)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _shown() == (PHONE, 52.0000)
+    assert hass.states.get("sensor.my_car_updated_by").state == PHONE
+    assert hass.states.get("sensor.my_car_last_update").state == last_update
+
+    # A less accurate position around the car adds nothing. A better one of the tag is followed.
+    hass.states.async_set(TAG, "home", {**_gps(52.0001, 5.0000), "gps_accuracy": 50})
+    await hass.async_block_till_done()
+    assert _shown() == (PHONE, 52.0000)
+    hass.states.async_set(TAG, "home", {**_gps(52.0001, 5.0000), "gps_accuracy": 4})
+    await hass.async_block_till_done()
+    assert _shown() == (TAG, 52.0001)
 
 
 async def test_sensors_keep_their_values_while_no_tracker_has_data(hass: HomeAssistant) -> None:

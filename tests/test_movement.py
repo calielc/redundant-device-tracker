@@ -654,3 +654,36 @@ async def test_two_far_positions_close_together(hass: HomeAssistant, freezer: Fr
     await _setup_edges(hass, freezer)
     assert await _later(hass, freezer, 5, 1000) == "off"
     assert await _later(hass, freezer, 1, 1150) == "on"
+
+
+async def test_position_from_before_the_condition_is_ignored(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The phone walked far from the car, and connects after it came back."""
+    freezer.move_to(START)
+    _at(hass, 0)
+    hass.states.async_set(BEN_BT, "off")
+    await _setup(hass, [{"tracker": TAG}, {"tracker": BEN, "entity": BEN_BT, "state": "on"}])
+    freezer.tick(timedelta(minutes=5))
+    _at(hass, 1000, BEN)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=5))
+    assert await _set(hass, BEN_BT, "on") == "off"
+    assert _confidence(hass) == 10
+    freezer.tick(timedelta(minutes=1))
+    _at(hass, 600, BEN)
+    await hass.async_block_till_done()
+    assert hass.states.get(MOVING).state == "off"
+    assert _confidence(hass) == 50
+
+
+async def test_home_counts_the_accuracy(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    await _setup_edges(hass, freezer)
+    await _home(hass, 5000)
+    await _later(hass, freezer, 5, 1000)
+    assert await _later(hass, freezer, 2, 3000) == "on"
+    freezer.tick(timedelta(minutes=2))
+    _at(hass, 5120, gps_accuracy=35)  # the radius is 100 m
+    await hass.async_block_till_done()
+    assert hass.states.get(MOVING).state == "off"
+    assert _since(hass) == "10:09"
